@@ -5,7 +5,7 @@ using System.Linq.Expressions;
 
 namespace Kapok.BusinessLayer;
 
-public class PropertyFilterCollection<T> : FilterBase<T>, IDisposable, IPropertyFilterCollection<T>
+public class PropertyFilterCollection<T> : FilterBase<T>, IDisposable, IPropertyFilterCollection<T>, IStructuredFilter
 {
     public PropertyFilterCollection()
     {
@@ -165,4 +165,34 @@ public class PropertyFilterCollection<T> : FilterBase<T>, IDisposable, IProperty
     }
 
     #endregion
+
+    /// <summary>
+    /// Combines every non-empty property filter's node with AND. Throws if a property filter in this
+    /// collection does not implement <see cref="IStructuredFilter"/> — every built-in property filter
+    /// does, so this only fires for a hand-rolled <see cref="IPropertyFilter"/> implementation.
+    /// </summary>
+    IFilterNode? IStructuredFilter.ToFilterNode()
+    {
+        List<IFilterNode>? nodes = null;
+
+        foreach (var propertyFilter in Properties)
+        {
+            if (propertyFilter is not IStructuredFilter structuredFilter)
+                throw new NotSupportedException(
+                    $"The property filter of type '{propertyFilter.GetType().FullName}' does not implement {nameof(IStructuredFilter)} and can not be represented as a filter node.");
+
+            var node = structuredFilter.ToFilterNode();
+            if (node == null)
+                continue;
+
+            (nodes ??= new List<IFilterNode>()).Add(node);
+        }
+
+        return nodes switch
+        {
+            null => null,
+            { Count: 1 } => nodes[0],
+            _ => new LogicalFilterNode(FilterOperator.And, nodes)
+        };
+    }
 }

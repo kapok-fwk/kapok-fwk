@@ -45,4 +45,38 @@ public class VirtualEntityTest : EFUnitTestBase
         Assert.NotNull(studentRepository);
         Assert.Equal(typeof(InMemoryRepository<StudentVirtual>), studentVirtualRepository.GetType());
     }
+
+    /// <summary>
+    /// Regression test for finding 2.1 (query-remoting-and-filter-model plan): a wildcard filter used
+    /// to throw on enumeration for a virtual entity because it compiled to EF.Functions.Like, which has
+    /// no in-memory implementation. EntityService&lt;T&gt; must now retarget the string-matching part of
+    /// the filter to InMemoryFilterOperatorProvider for a repository that declares it needs it.
+    /// </summary>
+    [Fact]
+    public void WildcardFilterOnVirtualEntityDoesNotThrowTest()
+    {
+        var scope = DataDomain.CreateScope();
+        var service = scope.GetEntityService<StudentVirtual>();
+
+        service.Create(new StudentVirtual { LastName = "Smith", FirstMidName = "Alice" });
+        service.Create(new StudentVirtual { LastName = "Jones", FirstMidName = "Bob" });
+        service.Create(new StudentVirtual { LastName = "smithers", FirstMidName = "Carl" });
+        // Some other test in this project leaves Kapok.Data.DataDomain.DefaultEntityServiceType set to
+        // EntityDeferredCommitService<> (a static, process-wide, order-dependent property — see
+        // DeferredEntityServiceSampleModelTests/JsonTest). Save() makes this test correct either way.
+        scope.Save();
+
+        var filter = new PropertyFilterStringFilter<StudentVirtual>(nameof(StudentVirtual.LastName))
+        {
+            FilterString = "Sm*"
+        };
+        service.Filter.UserLayer.Properties.Add(filter);
+
+        var result = service.AsQueryable().ToList();
+
+        // '_i…' operators are case-insensitive by contract (risk 3): "smithers" must match "Sm*" too.
+        Assert.Equal(2, result.Count);
+        Assert.Contains(result, s => s.LastName == "Smith");
+        Assert.Contains(result, s => s.LastName == "smithers");
+    }
 }
