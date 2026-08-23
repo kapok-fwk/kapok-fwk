@@ -2,7 +2,7 @@
 
 namespace Kapok.BusinessLayer;
 
-public class FilterSet<T> : FilterBase<T>, IDisposable, IFilterSet<T>
+public class FilterSet<T> : FilterBase<T>, IDisposable, IFilterSet<T>, IStructuredFilter
     where T : class
 {
     private readonly Dictionary<FilterLayer, IFilter<T>> _layers = new();
@@ -236,6 +236,48 @@ public class FilterSet<T> : FilterBase<T>, IDisposable, IFilterSet<T>
     {
         return filterSet?.FilterExpression;
     }
+
+    /// <summary>
+    /// Returns the <see cref="FilterLayer.User"/> layer as a <see cref="IFilterNode"/>, or <c>null</c>
+    /// if that layer is empty. Only the user layer is ever represented this way — every other layer
+    /// (system, application, …) can hold an arbitrary hand-written expression with no node
+    /// representation, and is never exposed through this method, by design: the wire filter must never
+    /// be able to carry anything but what the user actually typed.
+    /// </summary>
+    /// <exception cref="NotSupportedException">
+    /// The user layer is present but its filter does not implement <see cref="IStructuredFilter"/>. Every
+    /// built-in user-layer filter (<see cref="PropertyFilterCollection{T}"/>,
+    /// <see cref="DecodedFilterCollection{T}"/>) does; this only fires for a hand-rolled
+    /// <see cref="IFilter{T}"/> implementation added directly to the user layer.
+    /// </exception>
+    public IFilterNode? ToFilterNode()
+    {
+        if (!Layers.TryGetValue(FilterLayer.User, out var userLayer))
+            return null;
+
+        if (userLayer is IStructuredFilter structuredFilter)
+            return structuredFilter.ToFilterNode();
+
+        throw new NotSupportedException(
+            $"The user layer filter of type '{userLayer.GetType().FullName}' does not implement {nameof(IStructuredFilter)} and can not be represented as a filter node.");
+    }
+
+    /// <summary>
+    /// Replaces the <see cref="FilterLayer.User"/> layer with a decoded <see cref="IFilterNode"/> (e.g.
+    /// from <see cref="FilterRuleCodec.Read"/>), or clears it when <paramref name="node"/> is
+    /// <c>null</c>. This always replaces the layer outright rather than merging with whatever user-layer
+    /// content (e.g. grid header filters) was already present — loading a saved filter is meant to
+    /// replace the current one, not silently AND onto it.
+    /// </summary>
+    public void ApplyUserLayer(IFilterNode? node)
+    {
+        Clear(FilterLayer.User);
+
+        if (node != null)
+            Add(new DecodedFilterCollection<T>(node), FilterLayer.User);
+    }
+
+    IFilterNode? IStructuredFilter.ToFilterNode() => ToFilterNode();
 
     #region IFilterSet
 
