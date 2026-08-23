@@ -5,7 +5,7 @@ using Kapok.Entity;
 
 namespace Kapok.BusinessLayer;
 
-public class PropertyStaticFilter : PropertyFilter, IPropertyStaticFilter
+public class PropertyStaticFilter : PropertyFilter, IPropertyStaticFilter, IStructuredFilter
 {
     public PropertyStaticFilter(Type baseType, string propertyName) : base(baseType, propertyName)
     {
@@ -69,9 +69,21 @@ public class PropertyStaticFilter : PropertyFilter, IPropertyStaticFilter
         _filterValue = null;
         FilterExpression = null;
     }
+
+    IFilterNode? IStructuredFilter.ToFilterNode()
+    {
+        if (Attribute.IsDefined(PropertyInfo, typeof(NestedDataFilterAttribute)))
+            return null;
+        if (Attribute.IsDefined(PropertyInfo, typeof(NotMappedAttribute)))
+            return null;
+
+        return _filterValue == null
+            ? new ComparisonFilterNode(PropertyInfo.Name, FilterOperator.Null, true)
+            : new ComparisonFilterNode(PropertyInfo.Name, FilterOperator.Eq, _filterValue);
+    }
 }
 
-public class PropertyStaticFilter<T> : PropertyFilter<T>, IPropertyStaticFilter<T>
+public class PropertyStaticFilter<T> : PropertyFilter<T>, IPropertyStaticFilter<T>, IStructuredFilter
     where T : class
 {
     public PropertyStaticFilter(string propertyName) : base(propertyName)
@@ -135,5 +147,17 @@ public class PropertyStaticFilter<T> : PropertyFilter<T>, IPropertyStaticFilter<
     {
         _filterValue = null;
         FilterExpression = null;
+    }
+
+    IFilterNode? IStructuredFilter.ToFilterNode()
+    {
+        if (Attribute.IsDefined(PropertyInfo, typeof(NestedDataFilterAttribute)))
+            return null;
+        if (Attribute.IsDefined(PropertyInfo, typeof(NotMappedAttribute)))
+            return null;
+
+        return _filterValue == null
+            ? new ComparisonFilterNode(PropertyInfo.Name, FilterOperator.Null, true)
+            : new ComparisonFilterNode(PropertyInfo.Name, FilterOperator.Eq, _filterValue);
     }
 }

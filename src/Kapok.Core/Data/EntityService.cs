@@ -94,6 +94,16 @@ public class EntityService<T> : EntityServiceBase<T>
 
             if (filterExpression != null)
             {
+                // Filters are compiled by default against the EfCoreFilterOperatorProvider shape
+                // (e.g. EF.Functions.Like) since that is what today's repositories mostly are. A
+                // repository that needs a different shape to actually execute (e.g. InMemoryRepository<T>
+                // backing a virtual entity, which EF.Functions.Like throws under) declares so via
+                // IFilterOperatorProviderSource; retarget the string-matching calls for it here.
+                if (Repository is IFilterOperatorProviderSource { FilterOperatorProvider: InMemoryFilterOperatorProvider })
+                {
+                    filterExpression = FilterOperatorExpressionRewriter.ToInMemory(filterExpression);
+                }
+
                 // add filter expression to query
                 queryable = queryable.Where(filterExpression);
             }

@@ -83,24 +83,42 @@ public class FilterExpressionParser
     /// <returns>Expression</returns>
     public Expression Parse()
     {
-        Type resultType = typeof(bool);
+        var node = ParseToNode();
 
+        // NOTE: FilterNodeCompiler.ToExpression defaults to InMemoryFilterOperatorProvider, which would
+        // change the printed shape of a wildcard filter (EF.Functions.Like today). Parse() is used
+        // directly (outside of any repository context that could retarget it), so it keeps compiling
+        // against EfCoreFilterOperatorProvider explicitly to stay behaviourally identical to before
+        // WP1 — that also means the EF Core package reference is still actively used here, which is why
+        // this package is non-breaking. WP1b flips this default once Kapok.Core drops that reference.
+        return FilterNodeCompiler.ToExpression(node, _root!.Type, EfCoreFilterOperatorProvider.Instance);
+    }
+
+    /// <summary>
+    /// Parses the filter string into the serializable, backend-agnostic <see cref="IFilterNode"/>
+    /// representation. <see cref="Parse"/> is defined in terms of this method — one grammar, one
+    /// semantics — by compiling the resulting node.
+    /// </summary>
+    public IFilterNode ParseToNode()
+    {
         // we first try to parse the complete text as static filter
-        Expression? expr = null;
+        IFilterNode? node = null;
         try
         {
             var result = FilterStringToPropertyValue(_propertyInfo, _textParser._text, Culture);
-
-            expr = Expression.Equal(
-                _propertyMemberExpression,
-                Expression.Constant(result, _propertyInfo.PropertyType));
+            node = result == null
+                ? new ComparisonFilterNode(_propertyInfo.Name, FilterOperator.Null, true)
+                : new ComparisonFilterNode(_propertyInfo.Name, FilterOperator.Eq, result);
         }
         catch (Exception)
         {
             // ignored
         }
 
-        // then we use a like operation when the destination type is string and it contains */? chars
+        // then we use a like operation when the destination type is string and it contains */? chars —
+        // this unconditionally takes priority over the static-value result above, exactly like Parse()
+        // did before it was expressed in terms of this method (a static value like "Hello*World" would
+        // otherwise be read as the literal string, not the wildcard filter it plainly means).
         if (_propertyInfo.PropertyType == typeof(string) && _textParser._text.Any(c => c == '*' || c == '?'))
         {
             var filterString = _textParser._text;
@@ -113,30 +131,220 @@ public class FilterExpressionParser
                 filterString = filterString.Substring(filterString.IndexOf('!') + 1);
             }
 
-            expr = _expressionHelper.GenerateLike(
-                _propertyMemberExpression,
-                Expression.Constant(filterString, typeof(string)));
-
-            if (invert)
-                expr = Expression.Not(expr);
+            IFilterNode likeNode = BuildWildcardLikeNode(filterString);
+            node = invert ? new LogicalFilterNode(FilterOperator.Not, likeNode) : likeNode;
         }
 
-        // if that did not work, we go forward with the filter string parsing
-        if (expr == null)
+        // if neither worked, we go forward with the filter string parsing
+        if (node == null)
         {
             _textParser.NextToken();
-            int exprPos = _textParser.CurrentToken.Pos;
-            expr = ParseOrOperator();
-            if ((expr = _expressionPromoter.Promote(expr, resultType, true, false)) == null)
-            {
-                throw ParseError(exprPos, Res.ExpressionTypeMismatch, TypeHelper.GetTypeName(resultType));
-            }
+            node = ParseOrOperatorNode();
             _textParser.ValidateToken(TokenId.End, Res.SyntaxError);
         }
 
-#pragma warning disable CS8604
-        return Expression.Lambda(expr, _root);
-#pragma warning restore CS8604
+        return node;
+    }
+
+    private IFilterNode BuildWildcardLikeNode(string pattern)
+    {
+        bool hasQuestion = pattern.Contains('?');
+        int starCount = pattern.Count(c => c == '*');
+
+        if (!hasQuestion && starCount == 1)
+        {
+            if (pattern.StartsWith("*", StringComparison.Ordinal))
+                return new ComparisonFilterNode(_propertyInfo.Name, FilterOperator.IEndsWith, pattern.Substring(1));
+            if (pattern.EndsWith("*", StringComparison.Ordinal))
+                return new ComparisonFilterNode(_propertyInfo.Name, FilterOperator.IStartsWith, pattern.Substring(0, pattern.Length - 1));
+        }
+        else if (!hasQuestion && starCount == 2 && pattern.Length >= 2 &&
+                 pattern.StartsWith("*", StringComparison.Ordinal) && pattern.EndsWith("*", StringComparison.Ordinal))
+        {
+            var inner = pattern.Substring(1, pattern.Length - 2);
+            if (!inner.Contains('*'))
+                return new ComparisonFilterNode(_propertyInfo.Name, FilterOperator.IContains, inner);
+        }
+
+        return new ComparisonFilterNode(_propertyInfo.Name, FilterOperator.ILike, pattern);
+    }
+
+    // |, or operator
+    IFilterNode ParseOrOperatorNode()
+    {
+        var nodes = new List<IFilterNode> { ParseAndOperatorNode() };
+        while (_textParser.CurrentToken.Id == TokenId.Bar || TokenIdentifierIs("or"))
+        {
+            _textParser.NextToken();
+            nodes.Add(ParseAndOperatorNode());
+        }
+        return nodes.Count == 1 ? nodes[0] : new LogicalFilterNode(FilterOperator.Or, nodes);
+    }
+
+    // &, and operator
+    IFilterNode ParseAndOperatorNode()
+    {
+        var nodes = new List<IFilterNode> { ParseComparisonOperatorNode() };
+        while (_textParser.CurrentToken.Id == TokenId.Amphersand || TokenIdentifierIs("and"))
+        {
+            _textParser.NextToken();
+            nodes.Add(ParseComparisonOperatorNode());
+        }
+        return nodes.Count == 1 ? nodes[0] : new LogicalFilterNode(FilterOperator.And, nodes);
+    }
+
+    // =, ==, !=, <>, >, >=, <, <=, ~ operators
+    IFilterNode ParseComparisonOperatorNode()
+    {
+        var nodes = new List<IFilterNode>();
+        bool firstRun = true;
+
+        while (firstRun ||
+               _textParser.CurrentToken.Id == TokenId.Equal ||
+               _textParser.CurrentToken.Id == TokenId.ExclamationEqual || _textParser.CurrentToken.Id == TokenId.LessGreater ||
+               _textParser.CurrentToken.Id == TokenId.Tilde || _textParser.CurrentToken.Id == TokenId.ExclamationTilde ||
+               _textParser.CurrentToken.Id == TokenId.GreaterThan || _textParser.CurrentToken.Id == TokenId.GreaterThanEqual ||
+               _textParser.CurrentToken.Id == TokenId.LessThan || _textParser.CurrentToken.Id == TokenId.LessThanEqual)
+        {
+            Token op = _textParser.CurrentToken;
+
+            if (firstRun)
+            {
+                firstRun = false;
+
+                if (_textParser.CurrentToken.Id != TokenId.Equal &&
+                    _textParser.CurrentToken.Id != TokenId.ExclamationEqual && _textParser.CurrentToken.Id != TokenId.LessGreater &&
+                    _textParser.CurrentToken.Id != TokenId.Tilde && _textParser.CurrentToken.Id != TokenId.ExclamationTilde &&
+                    _textParser.CurrentToken.Id != TokenId.GreaterThan && _textParser.CurrentToken.Id != TokenId.GreaterThanEqual &&
+                    _textParser.CurrentToken.Id != TokenId.LessThan && _textParser.CurrentToken.Id != TokenId.LessThanEqual)
+                {
+                    var oldOp = op;
+                    op = new Token
+                    {
+                        Id = TokenId.Equal,
+                        Text = "=",
+                        OriginalId = oldOp.OriginalId,
+                        Pos = oldOp.Pos
+                    };
+                }
+                else
+                {
+                    _textParser.NextToken();
+                }
+            }
+            else
+            {
+                _textParser.NextToken();
+            }
+
+            nodes.Add(ParseSingleComparisonNode(op));
+        }
+
+        return nodes.Count == 1 ? nodes[0] : new LogicalFilterNode(FilterOperator.And, nodes);
+    }
+
+    IFilterNode ParseSingleComparisonNode(Token op)
+    {
+        // reuse the existing grammar for the right-hand side: arithmetic, shifts, type promotion,
+        // enum literals, string literals, etc. are all handled identically to Parse()'s legacy path.
+        Expression right = ParseShiftOperator();
+
+        if (op.Id == TokenId.Tilde || op.Id == TokenId.ExclamationTilde)
+        {
+            var pattern = (string?)EvaluateAsConstant(right, op.Pos) ??
+                          throw ParseError(op.Pos, Res.ExpressionTypeMismatch, "String");
+            var likeNode = BuildWildcardLikeNode(pattern);
+            return op.Id == TokenId.ExclamationTilde ? new LogicalFilterNode(FilterOperator.Not, likeNode) : likeNode;
+        }
+
+        var propertyUnderlyingType = Nullable.GetUnderlyingType(_propertyInfo.PropertyType) ?? _propertyInfo.PropertyType;
+        if (propertyUnderlyingType.IsEnum && right is ConstantExpression { Value: string enumText })
+        {
+            right = Expression.Constant(ParseConstantExpressionToEnum(op.Pos, propertyUnderlyingType, (ConstantExpression)right), propertyUnderlyingType);
+        }
+
+        var value = EvaluateAsConstant(right, op.Pos);
+
+        if (value is string stringValue && propertyUnderlyingType != typeof(string))
+        {
+            var typeConverter = TypeDescriptor.GetConverter(propertyUnderlyingType);
+            if (typeConverter.CanConvertFrom(typeof(string)))
+            {
+                try
+                {
+                    value = typeConverter.ConvertFromInvariantString(stringValue);
+                }
+                catch (FormatException e)
+                {
+                    throw new ParseException(e.Message, op.Pos);
+                }
+            }
+        }
+
+        switch (op.Id)
+        {
+            case TokenId.Equal:
+                return value == null
+                    ? new ComparisonFilterNode(_propertyInfo.Name, FilterOperator.Null, true)
+                    : new ComparisonFilterNode(_propertyInfo.Name, FilterOperator.Eq, value);
+            case TokenId.ExclamationEqual:
+            case TokenId.LessGreater:
+                return value == null
+                    ? new ComparisonFilterNode(_propertyInfo.Name, FilterOperator.Null, false)
+                    : new ComparisonFilterNode(_propertyInfo.Name, FilterOperator.Neq, value);
+            case TokenId.GreaterThan:
+                return new ComparisonFilterNode(_propertyInfo.Name, FilterOperator.Gt, value);
+            case TokenId.GreaterThanEqual:
+                return new ComparisonFilterNode(_propertyInfo.Name, FilterOperator.Gte, value);
+            case TokenId.LessThan:
+                return new ComparisonFilterNode(_propertyInfo.Name, FilterOperator.Lt, value);
+            case TokenId.LessThanEqual:
+                return new ComparisonFilterNode(_propertyInfo.Name, FilterOperator.Lte, value);
+            default:
+                throw new ArgumentOutOfRangeException();
+        }
+    }
+
+    /// <summary>
+    /// Reduces a right-hand-side expression to a constant CLR value. A wire filter node can only ever
+    /// carry values, never expressions, so an operand that still references the entity (rather than
+    /// being foldable to a constant) is rejected here — matching the DSL mapping table's rule that
+    /// arithmetic "throws if it references the entity".
+    /// </summary>
+    private object? EvaluateAsConstant(Expression expression, int errorPos)
+    {
+        if (expression is ConstantExpression constantExpression)
+            return constantExpression.Value;
+
+        if (ReferencesParameter(expression))
+            throw new ParseException("An expression referencing the entity can not be represented in a filter node.", errorPos);
+
+        return Expression.Lambda(expression).Compile().DynamicInvoke();
+    }
+
+    private bool ReferencesParameter(Expression expression)
+    {
+        var visitor = new ParameterReferenceVisitor(_it);
+        visitor.Visit(expression);
+        return visitor.Found;
+    }
+
+    private sealed class ParameterReferenceVisitor : ExpressionVisitor
+    {
+        private readonly ParameterExpression? _parameter;
+        public bool Found { get; private set; }
+
+        public ParameterReferenceVisitor(ParameterExpression? parameter)
+        {
+            _parameter = parameter;
+        }
+
+        protected override Expression VisitParameter(ParameterExpression node)
+        {
+            if (node == _parameter)
+                Found = true;
+            return base.VisitParameter(node);
+        }
     }
 
     public static string? PropertyValueToFilterString(PropertyInfo propertyInfo, object? value, CultureInfo cultureInfo)
@@ -371,256 +579,6 @@ public class FilterExpressionParser
             parseException = e;
             return false;
         }
-    }
-
-    // |, or operator
-    Expression ParseOrOperator()
-    {
-        Expression left = ParseAndOperator();
-        while (_textParser.CurrentToken.Id == TokenId.Bar || TokenIdentifierIs("or"))
-        {
-            Token op = _textParser.CurrentToken;
-            _textParser.NextToken();
-            Expression right = ParseAndOperator();
-            CheckAndPromoteOperands(typeof(ILogicalSignatures), op.Text, ref left, ref right, op.Pos);
-            left = Expression.OrElse(left, right);
-        }
-        return left;
-    }
-
-    // &, and operator
-    Expression ParseAndOperator()
-    {
-        Expression left = ParseComparisonOperator();
-        while (_textParser.CurrentToken.Id == TokenId.Amphersand || TokenIdentifierIs("and"))
-        {
-            Token op = _textParser.CurrentToken;
-            _textParser.NextToken();
-            Expression right = ParseComparisonOperator();
-            CheckAndPromoteOperands(typeof(ILogicalSignatures), op.Text, ref left, ref right, op.Pos);
-            left = Expression.AndAlso(left, right);
-        }
-        return left;
-    }
-
-    // =, ==, !=, <>, >, >=, <, <=, ~ operators
-    Expression ParseComparisonOperator()
-    {
-        Expression left = _propertyMemberExpression;
-        bool firstRun = true;
-
-        while (firstRun ||
-               _textParser.CurrentToken.Id == TokenId.Equal ||
-               _textParser.CurrentToken.Id == TokenId.ExclamationEqual || _textParser.CurrentToken.Id == TokenId.LessGreater ||
-               _textParser.CurrentToken.Id == TokenId.Tilde || _textParser.CurrentToken.Id == TokenId.ExclamationTilde ||
-               _textParser.CurrentToken.Id == TokenId.GreaterThan || _textParser.CurrentToken.Id == TokenId.GreaterThanEqual ||
-               _textParser.CurrentToken.Id == TokenId.LessThan || _textParser.CurrentToken.Id == TokenId.LessThanEqual)
-        {
-            ConstantExpression constantExpr;
-            TypeConverter typeConverter;
-            Token op = _textParser.CurrentToken;
-
-            // when no operator is given, the operator is automatically set to equal.
-            if (firstRun)
-            {
-                firstRun = false;
-
-                if (_textParser.CurrentToken.Id != TokenId.Equal &&
-                    _textParser.CurrentToken.Id != TokenId.ExclamationEqual && _textParser.CurrentToken.Id != TokenId.LessGreater &&
-                    _textParser.CurrentToken.Id != TokenId.Tilde && _textParser.CurrentToken.Id != TokenId.ExclamationTilde &&
-                    _textParser.CurrentToken.Id != TokenId.GreaterThan && _textParser.CurrentToken.Id != TokenId.GreaterThanEqual &&
-                    _textParser.CurrentToken.Id != TokenId.LessThan && _textParser.CurrentToken.Id != TokenId.LessThanEqual)
-                {
-                    var oldOp = op;
-                    op = new Token
-                    {
-                        Id = TokenId.Equal,
-                        Text = "=",
-                        OriginalId = oldOp.OriginalId,
-                        Pos = oldOp.Pos
-                    };
-                }
-                else
-                {
-                    _textParser.NextToken();
-                }
-            }
-            else
-            {
-                _textParser.NextToken();
-            }
-
-            Expression right = ParseShiftOperator();
-            bool isEquality = op.Id == TokenId.Equal || op.Id == TokenId.ExclamationEqual || op.Id == TokenId.LessGreater;
-
-            if (isEquality && (!left.Type.IsValueType && !right.Type.IsValueType || left.Type == typeof(Guid) && right.Type == typeof(Guid)))
-            {
-                // If left or right is NullLiteral, just continue. Else check if the types differ.
-                if (!(left == Constants.NullLiteral || right == Constants.NullLiteral) && left.Type != right.Type)
-                {
-                    if (left.Type.IsAssignableFrom(right.Type))
-                    {
-                        right = Expression.Convert(right, left.Type);
-                    }
-                    else if (right.Type.IsAssignableFrom(left.Type))
-                    {
-                        left = Expression.Convert(left, right.Type);
-                    }
-                    else
-                    {
-                        throw IncompatibleOperandsError(op.Text, left, right, op.Pos);
-                    }
-                }
-            }
-            else if (TypeHelper.IsEnumType(left.Type) || TypeHelper.IsEnumType(right.Type))
-            {
-                if (left.Type != right.Type)
-                {
-                    Expression e;
-#pragma warning disable CS8600
-                    if ((e = _expressionPromoter.Promote(right, left.Type, true, false)) != null)
-#pragma warning restore CS8600
-                    {
-                        right = e;
-                    }
-#pragma warning disable CS8600
-                    else if ((e = _expressionPromoter.Promote(left, right.Type, true, false)) != null)
-#pragma warning restore CS8600
-                    {
-                        left = e;
-                    }
-#pragma warning disable CS8600
-                    else if (TypeHelper.IsEnumType(left.Type) && (constantExpr = right as ConstantExpression) != null)
-#pragma warning restore CS8600
-                    {
-                        right = ParseEnumToConstantExpression(op.Pos, left.Type, constantExpr);
-                    }
-#pragma warning disable CS8600
-                    else if (TypeHelper.IsEnumType(right.Type) && (constantExpr = left as ConstantExpression) != null)
-#pragma warning restore CS8600
-                    {
-                        left = ParseEnumToConstantExpression(op.Pos, right.Type, constantExpr);
-                    }
-                    else
-                    {
-                        throw IncompatibleOperandsError(op.Text, left, right, op.Pos);
-                    }
-                }
-            }
-#pragma warning disable CS8600
-            else if ((constantExpr = right as ConstantExpression) != null && constantExpr.Value is string && (typeConverter = TypeDescriptor.GetConverter(left.Type)) != null)
-#pragma warning restore CS8600
-            {
-                try
-                {
-                    right = Expression.Constant(typeConverter.ConvertFromInvariantString((string)constantExpr.Value), left.Type);
-                }
-                catch (FormatException e)
-                {
-                    throw new ParseException(e.Message, op.Pos);
-                }
-            }
-#pragma warning disable CS8600
-            else if ((constantExpr = left as ConstantExpression) != null && constantExpr.Value is string && (typeConverter = TypeDescriptor.GetConverter(right.Type)) != null)
-#pragma warning restore CS8600
-            {
-                try
-                {
-                    left = Expression.Constant(typeConverter.ConvertFromInvariantString((string)constantExpr.Value), right.Type);
-                }
-                catch (FormatException e)
-                {
-                    throw new ParseException(e.Message, op.Pos);
-                }
-
-            }
-            else
-            {
-                bool typesAreSameAndImplementCorrectInterface = false;
-                if (left.Type == right.Type)
-                {
-                    var interfaces = left.Type.GetInterfaces().Where(x => x.IsGenericType);
-                    if (isEquality)
-                    {
-                        typesAreSameAndImplementCorrectInterface = interfaces.Any(x => x.GetGenericTypeDefinition() == typeof(IEquatable<>));
-                    }
-                    else
-                    {
-                        typesAreSameAndImplementCorrectInterface = interfaces.Any(x => x.GetGenericTypeDefinition() == typeof(IComparable<>));
-                    }
-                }
-
-
-                if (!typesAreSameAndImplementCorrectInterface)
-                {
-                    if (left.Type.IsClass && right is ConstantExpression && HasImplicitConversion(left.Type, right.Type))
-                    {
-                        left = Expression.Convert(left, right.Type);
-                    }
-                    else if (right.Type.IsClass && left is ConstantExpression && HasImplicitConversion(right.Type, left.Type))
-                    {
-                        right = Expression.Convert(right, left.Type);
-                    }
-                    else if(left.Type == typeof(string))
-                    {
-                        var toStringMethod = right.Type.GetMethod(nameof(ToString), BindingFlags.Public | BindingFlags.Instance, null, new Type []{}, null);
-
-#pragma warning disable CS8604
-                        right = Expression.Call(right, toStringMethod);
-#pragma warning restore CS8604
-                    }
-                    else
-                    {
-                        CheckAndPromoteOperands(isEquality ? typeof(IEqualitySignatures) : typeof(IRelationalSignatures), op.Text, ref left, ref right, op.Pos);
-                    }
-                }
-            }
-
-            switch (op.Id)
-            {
-                case TokenId.Equal:
-                    left = _expressionHelper.GenerateEqual(left, right);
-                    break;
-                case TokenId.ExclamationEqual:
-                case TokenId.LessGreater:
-                    left = _expressionHelper.GenerateNotEqual(left, right);
-                    break;
-                case TokenId.GreaterThan:
-                    left = _expressionHelper.GenerateGreaterThan(left, right);
-                    break;
-                case TokenId.GreaterThanEqual:
-                    left = _expressionHelper.GenerateGreaterThanEqual(left, right);
-                    break;
-                case TokenId.LessThan:
-                    left = _expressionHelper.GenerateLessThan(left, right);
-                    break;
-                case TokenId.LessThanEqual:
-                    left = _expressionHelper.GenerateLessThanEqual(left, right);
-                    break;
-                case TokenId.Tilde:
-                    left = _expressionHelper.GenerateLike(left, right);
-                    break;
-                case TokenId.ExclamationTilde:
-                    left = _expressionHelper.GenerateNotLike(left, right);
-                    break;
-                default:
-                    throw new ArgumentOutOfRangeException();
-            }
-        }
-
-        return left;
-    }
-
-    private bool HasImplicitConversion(Type baseType, Type targetType)
-    {
-        return baseType.GetMethods(BindingFlags.Public | BindingFlags.Static)
-            .Where(mi => mi.Name == "op_Implicit" && mi.ReturnType == targetType)
-            .Any(mi => mi.GetParameters().FirstOrDefault()?.ParameterType == baseType);
-    }
-
-    private ConstantExpression ParseEnumToConstantExpression(int pos, Type leftType, ConstantExpression constantExpr)
-    {
-        return Expression.Constant(ParseConstantExpressionToEnum(pos, leftType, constantExpr), leftType);
     }
 
     private object ParseConstantExpressionToEnum(int pos, Type leftType, ConstantExpression constantExpr)
@@ -983,9 +941,14 @@ public class FilterExpressionParser
 
     Expression ParseParenExpression()
     {
+        // Reached only while evaluating a comparison's right-hand-side value (via ParseShiftOperator),
+        // so this groups an arithmetic sub-expression, e.g. "Property > (5 + 3) * 2" — it is not boolean
+        // grouping; that happens one level up, in ParseAndOperatorNode/ParseOrOperatorNode, which never
+        // consult parentheses (mirroring how a comparison's left-hand side was always the fixed property,
+        // never a parenthesized sub-expression, before this method was expressed in terms of filter nodes).
         _textParser.ValidateToken(TokenId.OpenParen, Res.OpenParenExpected);
         _textParser.NextToken();
-        Expression e = ParseOrOperator();
+        Expression e = ParseAdditive();
         _textParser.ValidateToken(TokenId.CloseParen, Res.CloseParenOrOperatorExpected);
         _textParser.NextToken();
         return e;

@@ -6,7 +6,7 @@ using Kapok.Entity;
 
 namespace Kapok.BusinessLayer;
 
-public class PropertyFilterStringFilter : PropertyFilter, IPropertyFilterStringFilter
+public class PropertyFilterStringFilter : PropertyFilter, IPropertyFilterStringFilter, IStructuredFilter
 {
     public PropertyFilterStringFilter(Type baseType, string propertyName)
         : base(baseType, propertyName)
@@ -38,8 +38,12 @@ public class PropertyFilterStringFilter : PropertyFilter, IPropertyFilterStringF
         }
     }
 
+    private IFilterNode? _filterNode;
+
     private void BuildFilterExpression(string? expression, out ParseException? parseException)
     {
+        _filterNode = null;
+
         // don't use an actual filter on nested data filtering
         if (Attribute.IsDefined(PropertyInfo, typeof(NestedDataFilterAttribute)))
         {
@@ -56,7 +60,7 @@ public class PropertyFilterStringFilter : PropertyFilter, IPropertyFilterStringF
             parseException = null;
             return;
         }
-            
+
         if (string.IsNullOrWhiteSpace(expression))
         {
             FilterExpression = null;
@@ -68,9 +72,18 @@ public class PropertyFilterStringFilter : PropertyFilter, IPropertyFilterStringF
             Thread.CurrentThread.CurrentUICulture // TODO: should be taken from the view domain
         );
 
-        if (parser.TryParse(out var filterExpression, out parseException))
+        // FilterExpression is derived from the node, not parsed independently — one grammar, one
+        // semantics (see FilterExpressionParser.Parse()).
+        try
         {
-            FilterExpression = filterExpression;
+            var node = parser.ParseToNode();
+            FilterExpression = FilterNodeCompiler.ToExpression(node, BaseType, EfCoreFilterOperatorProvider.Instance);
+            _filterNode = node;
+            parseException = null;
+        }
+        catch (ParseException e)
+        {
+            parseException = e;
         }
     }
 
@@ -78,9 +91,11 @@ public class PropertyFilterStringFilter : PropertyFilter, IPropertyFilterStringF
     {
         FilterString = null;
     }
+
+    IFilterNode? IStructuredFilter.ToFilterNode() => _filterNode;
 }
 
-public class PropertyFilterStringFilter<T> : PropertyFilter<T>, IPropertyFilterStringFilter<T>
+public class PropertyFilterStringFilter<T> : PropertyFilter<T>, IPropertyFilterStringFilter<T>, IStructuredFilter
     where T : class
 {
     public PropertyFilterStringFilter(string propertyName) : base(propertyName)
@@ -111,8 +126,12 @@ public class PropertyFilterStringFilter<T> : PropertyFilter<T>, IPropertyFilterS
         }
     }
 
+    private IFilterNode? _filterNode;
+
     private void BuildFilterExpression(string? expression, out ParseException? parseException)
     {
+        _filterNode = null;
+
         // don't use an actual filter on nested data filtering
         if (Attribute.IsDefined(PropertyInfo, typeof(NestedDataFilterAttribute)))
         {
@@ -141,12 +160,30 @@ public class PropertyFilterStringFilter<T> : PropertyFilter<T>, IPropertyFilterS
             Thread.CurrentThread.CurrentUICulture // TODO: should be taken from the view domain
         );
 
-        parser.TryParse(out var filterExpression, out parseException);
-        FilterExpression = (Expression<Func<T, bool>>?)filterExpression;
+        // FilterExpression is derived from the node, not parsed independently — one grammar, one
+        // semantics (see FilterExpressionParser.Parse()).
+        try
+        {
+            var node = parser.ParseToNode();
+            FilterExpression = FilterNodeCompiler.ToExpression<T>(node, EfCoreFilterOperatorProvider.Instance);
+            _filterNode = node;
+            parseException = null;
+        }
+        catch (ParseException e)
+        {
+            // matches TryParse's contract, which the generic PropertyFilterStringFilter<T> always
+            // applied unconditionally (unlike the non-generic PropertyFilterStringFilter above, which
+            // only assigns FilterExpression on success) — preserved here rather than unified, since
+            // unifying the two would be an unrelated behavioural change.
+            FilterExpression = null;
+            parseException = e;
+        }
     }
 
     public override void Clear()
     {
         FilterString = null;
     }
+
+    IFilterNode? IStructuredFilter.ToFilterNode() => _filterNode;
 }

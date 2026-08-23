@@ -6,12 +6,15 @@
 /// Note: The in-memory repository does not have any primary key or unique key check.
 /// </summary>
 /// <typeparam name="T"></typeparam>
-public class InMemoryRepository<T> : IRepository<T>
+public class InMemoryRepository<T> : IRepository<T>, IFilterOperatorProviderSource
     where T : class
 {
     private readonly List<T> _list;
 
     public ICollection<string>? IncludeNestedData => null;
+
+    Kapok.BusinessLayer.IFilterOperatorProvider IFilterOperatorProviderSource.FilterOperatorProvider =>
+        Kapok.BusinessLayer.InMemoryFilterOperatorProvider.Instance;
 
     /// <summary>
     /// A memory repository holding the data until the scope is disposed.
