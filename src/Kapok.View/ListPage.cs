@@ -163,11 +163,11 @@ public class ListPage<TEntry> : DataPage<TEntry>, IListPage<TEntry>
                 DataSet.Columns.AddRange(CurrentListView.Columns);
             }
 
-            if (oldDataSetListView != null && oldDataSetListView.Filter != null && oldDataSetListView.Filter.FilterExpression != null)
-                DataSet.Filter.Remove(new Filter<TEntry>((Expression<Func<TEntry, bool>>)oldDataSetListView.Filter.FilterExpression), layer: FilterLayer.Application);
+            if (oldDataSetListView?.Filter != null)
+                DataSet.Filter.Remove(new Filter<TEntry>(FilterNodeCompiler.ToExpression<TEntry>(oldDataSetListView.Filter)), layer: FilterLayer.Application);
 
             if (CurrentListView.Filter != null)
-                DataSet.Filter.Add((IFilter<TEntry>)CurrentListView.Filter, FilterLayer.Application);
+                DataSet.Filter.Add(FilterNodeCompiler.ToExpression<TEntry>(CurrentListView.Filter), FilterLayer.Application);
 
             DataSet.SortBy = CurrentListView.SortBy
                              ?? DataSet.GetEntityService().Model.PrimaryKeyProperties;

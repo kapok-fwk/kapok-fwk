@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- :boom: **BC-1** — `Filter/IFilterJsonConverter.cs` (the Bonsai/Nuqleon-based `JsonConverter<IFilter>`)
+  is deleted, and the `Nuqleon.Linq.Expressions.Bonsai.Serialization` package reference is dropped from
+  `Kapok.Core`. It deserialized arbitrary LINQ expression trees with no type allowlist — an RCE surface —
+  and its replacement, `Kapok.BusinessLayer.FilterRuleCodec`, never deserializes an expression tree at
+  all. **Consumer action:** replace any direct use of `IFilterJsonConverter` with
+  `FilterRuleCodec.Write`/`Read`. `Kapok.View.Data.DataSetListView.Filter`'s type changes from `IFilter?`
+  to `IFilterNode?` for the same reason (an `IFilter` implementation is compiled/executable, not a
+  transportable value) — if you read/write `DataSetListView.Filter` directly, update to the node type;
+  `FilterNodeCompiler.ToExpression<T>(node)` compiles it when you need an `Expression<Func<T, bool>>`.
+- :boom: **BC-2** (data) — every `PageListView`/`UserPageListView.Data` row holding a filter saved before
+  this release has a Bonsai-shaped `Filter` value the new codec can't read. **This is expected and
+  handled, not an error to fix:** `MetadataEngine.GetPageListViews` degrades such a row to a filterless
+  list view (columns, sort and display name all survive) and logs a warning, rather than throwing. Users
+  lose saved *filters* on those old rows, not saved *views*. There is no offline converter and none is
+  planned — see `docs/wp0-inventory.md` for why the stored-assembly-version coupling makes one a
+  fast-depreciating investment. No consumer action is required; saved filters created after upgrading are
+  unaffected.
+- Also in this release: `MetadataEngine.SavePageListView` now actually serializes `DataSetListView.Filter`
+  (via `FilterRuleCodec.Write`) — previously it called `JsonSerializer.Serialize` with no converter
+  registered at all, so a filter attached to a saved list view was silently dropped or malformed on every
+  save, independent of this release's changes (see `docs/wp0-inventory.md`).
 - :boom: **BC-3** — `Kapok.Core` no longer references `Microsoft.EntityFrameworkCore.Relational`.
   `EFCoreDataDomainScope.Save`/`SaveAsync` now translate `DbUpdateConcurrencyException`/`DbUpdateException`
   into new `Kapok.Data.DataConcurrencyException`/`DataUpdateException` types at the repository boundary.

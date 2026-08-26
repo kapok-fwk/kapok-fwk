@@ -108,8 +108,20 @@ public class DataSetListView : IDataSetListView
 
     /// <summary>
     /// A standard filter to be added to the view.
+    ///
+    /// This is the entity-agnostic, serializable node representation (see
+    /// docs/plans/query-remoting-and-filter-model.md), not a compiled expression: a
+    /// <see cref="DataSetListView"/> is deserialized before the target entity type is known to it.
+    /// <see cref="IFilterNode"/> is an interface (<see cref="ComparisonFilterNode"/>/
+    /// <see cref="LogicalFilterNode"/> are the concrete records), which System.Text.Json's default
+    /// reflection-based (de)serializer can't handle without a type discriminator it must never be given
+    /// (see <see cref="FilterRuleCodec"/>'s own doc comment on why). <see cref="MetadataEngine"/>
+    /// therefore reads/writes this field itself, via <see cref="FilterRuleCodec.Write"/>/
+    /// <see cref="FilterRuleCodec.Read(System.Text.Json.Nodes.JsonNode,System.Type,int)"/> — this
+    /// property is excluded from <see cref="DataSetListView"/>'s own JSON (de)serialization.
     /// </summary>
-    public IFilter? Filter { get; set; }
+    [JsonIgnore]
+    public IFilterNode? Filter { get; set; }
 
     public override string ToString()
     {

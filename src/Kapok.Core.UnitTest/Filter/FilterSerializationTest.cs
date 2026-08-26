@@ -1,71 +1,62 @@
-﻿using Kapok.BusinessLayer;
+using Kapok.BusinessLayer;
 using Kapok.Core.UnitTest.DataModel;
-using System.Linq.Expressions;
-using System.Linq.Expressions.Bonsai.Serialization;
-using System.Text.Json;
-using System.Text.Json.Serialization;
+using System.Text.Json.Nodes;
 using Xunit;
 
 namespace Kapok.Core.UnitTest.Filter;
 
+/// <summary>
+/// End-to-end filter serialization, now via <see cref="FilterRuleCodec"/> (WP2b of
+/// docs/plans/query-remoting-and-filter-model.md). This used to test the Bonsai/Nuqleon-based
+/// <c>IFilterJsonConverter</c>, an expression-tree JSON (de)serializer with no type allowlist — the RCE
+/// surface this codec replaces (finding 2.9). No expression tree is ever deserialized here or anywhere
+/// else in this codebase now; <see cref="FilterRuleCodecTest"/> covers the codec itself in depth, this
+/// covers the path an actual UI filter takes end to end.
+/// </summary>
 public class FilterSerializationTest
 {
     [Fact]
-    public void BonsaiSerializationTest()
+    public void PropertyStaticFilterRoundTripsThroughTheCodecTest()
     {
         var filter = new PropertyStaticFilter(typeof(ToDoItem), nameof(ToDoItem.Description))
         {
             FilterValue = "ABC"
         };
 
-        // serialize
-        var obj = new ObjectSerializer();
-        var s = new ExpressionSlimBonsaiSerializer(obj.GetJsonSerializer, obj.GetJsonDeserializer,
-            BonsaiVersion.Default);
-        var jsonObject = s.Serialize(filter.FilterExpression.ToExpressionSlim());
-        var json = jsonObject.ToString();
-        Assert.NotNull(json);
+        var node = ((IStructuredFilter)filter).ToFilterNode();
+        Assert.NotNull(node);
 
-        // deserialize
-        var jsonObject2 = Nuqleon.Json.Expressions.Expression.Parse(json);
-        var expressionSlim = s.Deserialize(jsonObject2);
-        var expression = expressionSlim.ToExpression();
+        var json = FilterRuleCodec.Write(node!);
+        var jsonString = json.ToJsonString();
+        Assert.NotNull(jsonString);
+        Assert.StartsWith("{\"Description\"", jsonString);
 
-        var filter2 = new Filter<ToDoItem>((Expression<Func<ToDoItem, bool>>)expression);
-        Assert.NotNull(filter2.FilterExpression);
+        var decodedNode = FilterRuleCodec.Read(JsonNode.Parse(jsonString)!, typeof(ToDoItem));
+        var expression = FilterNodeCompiler.ToExpression<ToDoItem>(decodedNode).Compile();
 
-        // NOTE: a cast to a static property filter would be great here to test if the property and filter value is still the same
+        Assert.True(expression(new ToDoItem { Description = "ABC" }));
+        Assert.False(expression(new ToDoItem { Description = "XYZ" }));
     }
 
     [Fact]
-    public void IFilterJsonConverterTest()
+    public void FilterSetUserLayerRoundTripsThroughTheCodecTest()
     {
-        var filter = new PropertyStaticFilter(typeof(ToDoItem), nameof(ToDoItem.Description))
+        var filterSet = new FilterSet<ToDoItem>();
+        filterSet.UserLayer.Properties.Add(new PropertyStaticFilter<ToDoItem>(nameof(ToDoItem.Description))
         {
             FilterValue = "ABC"
-        };
-
-        var jsonString = JsonSerializer.Serialize((IFilter)filter, new JsonSerializerOptions
-        {
-            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault,
-            Converters =
-            {
-                new IFilterJsonConverter()
-            }
         });
 
-        Assert.NotNull(jsonString);
-        Assert.StartsWith("{\"Context", jsonString);
+        var node = filterSet.ToFilterNode();
+        Assert.NotNull(node);
 
-        var filter2 = JsonSerializer.Deserialize<IFilter>(jsonString, new JsonSerializerOptions
-        {
-            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault,
-            Converters =
-            {
-                new IFilterJsonConverter()
-            }
-        });
-        Assert.NotNull(filter2);
-        Assert.NotNull(filter2.FilterExpression);
+        var jsonString = FilterRuleCodec.Write(node!).ToJsonString();
+
+        var restoredFilterSet = new FilterSet<ToDoItem>();
+        restoredFilterSet.ApplyUserLayer(FilterRuleCodec.Read<ToDoItem>(JsonNode.Parse(jsonString)!));
+
+        var expression = restoredFilterSet.FilterExpression!.Compile();
+        Assert.True(expression(new ToDoItem { Description = "ABC" }));
+        Assert.False(expression(new ToDoItem { Description = "XYZ" }));
     }
 }
