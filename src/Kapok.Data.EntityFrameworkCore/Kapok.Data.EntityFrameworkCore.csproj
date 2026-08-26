@@ -32,6 +32,14 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.EntityFrameworkCore" Version="6.0.24" />
+    <!--
+      Was previously supplied transitively by Kapok.Core's own Microsoft.EntityFrameworkCore.Relational
+      reference (removed there, WP1b of docs/plans/query-remoting-and-filter-model.md — BC-3). This
+      project uses relational-provider-specific EF Core APIs directly (DbContextBase's ToTable/HasName/
+      HasColumnType/HasDefaultValueSql, EfCoreFilterOperatorProvider's DbFunctionsExtensions.Like), so it
+      needs its own direct reference now.
+    -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="6.0.24" />
   </ItemGroup>
 
   <ItemGroup>

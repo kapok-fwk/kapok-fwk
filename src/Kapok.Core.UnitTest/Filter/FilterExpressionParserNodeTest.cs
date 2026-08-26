@@ -146,7 +146,7 @@ public class FilterExpressionParserNodeTest
         // Parse() must compile exactly what ParseToNode() describes.
         var parser1 = new FilterExpressionParser(typeof(Item), nameof(Item.Number), "> 5");
         var node = parser1.ParseToNode();
-        var fromNode = FilterNodeCompiler.ToExpression(node, typeof(Item), EfCoreFilterOperatorProvider.Instance);
+        var fromNode = FilterNodeCompiler.ToExpression(node, typeof(Item));
 
         var parser2 = new FilterExpressionParser(typeof(Item), nameof(Item.Number), "> 5");
         var fromParse = parser2.Parse();

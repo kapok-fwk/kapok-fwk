@@ -83,15 +83,15 @@ public class FilterExpressionParser
     /// <returns>Expression</returns>
     public Expression Parse()
     {
-        var node = ParseToNode();
-
-        // NOTE: FilterNodeCompiler.ToExpression defaults to InMemoryFilterOperatorProvider, which would
-        // change the printed shape of a wildcard filter (EF.Functions.Like today). Parse() is used
-        // directly (outside of any repository context that could retarget it), so it keeps compiling
-        // against EfCoreFilterOperatorProvider explicitly to stay behaviourally identical to before
-        // WP1 — that also means the EF Core package reference is still actively used here, which is why
-        // this package is non-breaking. WP1b flips this default once Kapok.Core drops that reference.
-        return FilterNodeCompiler.ToExpression(node, _root!.Type, EfCoreFilterOperatorProvider.Instance);
+        // Compiles against FilterNodeCompiler's default (InMemoryFilterOperatorProvider) — the shape
+        // guaranteed to run under LINQ-to-Objects. Before WP1b this compiled against
+        // EfCoreFilterOperatorProvider (EF.Functions.Like) instead, which is why
+        // FilterParsingStringLikeTest's expected printed shape changed in that PR (BC-4): the EF Core
+        // package reference this used to need is gone from Kapok.Core now. A caller that specifically
+        // needs the EF-translatable shape (e.g. EntityService<T>.AddFilterToQueryable, for a repository
+        // backed by EFCoreRepository<T>) retargets it via FilterOperatorExpressionRewriter instead of
+        // Parse() trying to guess which backend it will run against.
+        return FilterNodeCompiler.ToExpression(ParseToNode(), _root!.Type);
     }
 
     /// <summary>

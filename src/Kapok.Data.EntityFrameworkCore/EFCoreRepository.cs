@@ -6,11 +6,14 @@ using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace Kapok.Data.EntityFrameworkCore;
 
-public class EFCoreRepository<T> : IRepository<T>
+public class EFCoreRepository<T> : IRepository<T>, IFilterOperatorProviderSource
     where T : class, new()
 {
     private readonly EFCoreDataDomainScope _dataDomainScope;
     private readonly IEntityType _efCoreEntityType;
+
+    Kapok.BusinessLayer.IFilterOperatorProvider IFilterOperatorProviderSource.FilterOperatorProvider =>
+        Kapok.BusinessLayer.EfCoreFilterOperatorProvider.Instance;
 
     public EFCoreRepository(IDataDomainScope dataDomainScope)
     {

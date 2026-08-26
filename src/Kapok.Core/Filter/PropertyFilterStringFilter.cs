@@ -77,7 +77,7 @@ public class PropertyFilterStringFilter : PropertyFilter, IPropertyFilterStringF
         try
         {
             var node = parser.ParseToNode();
-            FilterExpression = FilterNodeCompiler.ToExpression(node, BaseType, EfCoreFilterOperatorProvider.Instance);
+            FilterExpression = FilterNodeCompiler.ToExpression(node, BaseType);
             _filterNode = node;
             parseException = null;
         }
@@ -165,7 +165,7 @@ public class PropertyFilterStringFilter<T> : PropertyFilter<T>, IPropertyFilterS
         try
         {
             var node = parser.ParseToNode();
-            FilterExpression = FilterNodeCompiler.ToExpression<T>(node, EfCoreFilterOperatorProvider.Instance);
+            FilterExpression = FilterNodeCompiler.ToExpression<T>(node);
             _filterNode = node;
             parseException = null;
         }
