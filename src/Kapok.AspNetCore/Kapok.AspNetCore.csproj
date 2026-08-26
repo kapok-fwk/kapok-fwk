@@ -22,6 +22,13 @@
     <PackageReference Include="Microsoft.AspNetCore.Authorization" Version="7.0.3" />
     <PackageReference Include="Microsoft.AspNetCore.Identity" Version="2.2.0" />
     <PackageReference Include="Microsoft.AspNetCore.Mvc" Version="2.2.0" />
+    <!--
+      Was previously supplied transitively via Kapok.Core -> Kapok.Acl (removed from Kapok.Core, WP1b of
+      docs/plans/query-remoting-and-filter-model.md — BC-3). RoleStore/UserStore/ReadonlyController use
+      EntityFrameworkQueryableExtensions (ToListAsync/SingleOrDefaultAsync/FirstOrDefaultAsync), which
+      live in the base package — no relational-specific APIs are used here.
+    -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="6.0.24" />
   </ItemGroup>
 
   <ItemGroup>

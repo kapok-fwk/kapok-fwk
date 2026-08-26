@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+- :boom: **BC-3** — `Kapok.Core` no longer references `Microsoft.EntityFrameworkCore.Relational`.
+  `EFCoreDataDomainScope.Save`/`SaveAsync` now translate `DbUpdateConcurrencyException`/`DbUpdateException`
+  into new `Kapok.Data.DataConcurrencyException`/`DataUpdateException` types at the repository boundary.
+  **Consumer action:** if you catch `DbUpdateConcurrencyException`/`DbUpdateException` around a
+  `IDataDomainScope.Save`/`SaveAsync` call (as `Kapok.View.DataPage<T>.SaveData` did), catch
+  `Kapok.Data.DataConcurrencyException`/`DataUpdateException` instead. If your project relied on
+  `Kapok.Core`'s transitive `Microsoft.EntityFrameworkCore.Relational`/`Microsoft.Extensions.DependencyInjection`
+  references, add them directly — `Kapok.Core` now only carries an explicit
+  `Microsoft.Extensions.DependencyInjection` reference of its own for `IDataDomain.ServiceProvider`'s
+  internals, nothing EF-related.
+- :boom: **BC-4** — a wildcard filter (`~`, or a filter string containing `*`/`?`) no longer compiles to
+  `EF.Functions.Like` by default. `FilterExpressionParser.Parse()`/`PropertyFilterStringFilter` now
+  compile against `InMemoryFilterOperatorProvider` by default (the shape that runs correctly under
+  LINQ-to-Objects); `EntityService<T>.AddFilterToQueryable` retargets the string-matching calls to
+  `EfCoreFilterOperatorProvider` (now in `Kapok.Data.EntityFrameworkCore`) when the repository is
+  `EFCoreRepository<T>`, so SQL translation is unchanged for a normal 2-tier app. **Consumer action:**
+  none for normal usage through `EntityService<T>`/`FilterSet<T>`. If you called
+  `Kapok.BusinessLayer.FilterParsing.IExpressionHelper.GenerateLike`/`GenerateNotLike` directly — that
+  interface is internal, so only code inside `Kapok.Core` itself could have — those methods are removed
+  (they were dead code once `FilterExpressionParser.Parse()` stopped calling them).
+
 ## 0.3.0 (2026-08-22)
 
 - :tada: add support for .Net 10.0

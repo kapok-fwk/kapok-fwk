@@ -1,7 +1,6 @@
 ﻿using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
 using System.Text;
-using Microsoft.EntityFrameworkCore;
 using Kapok.Data;
 using Kapok.Entity;
 using Res = Kapok.View.Resources.DataPage;
@@ -436,14 +435,14 @@ public abstract class DataPage<TEntry> : InteractivePage, IDataPage<TEntry>
 
             return true;
         }
-        catch (DbUpdateConcurrencyException)
+        catch (DataConcurrencyException)
         {
             ViewDomain.ShowErrorMessage(
                 Res.DbUpdateConcurrencyException_MessageBox_Text,
                 Res.DbUpdateConcurrencyException_MessageBox_Caption,
                 this);
         }
-        catch (DbUpdateException ex)
+        catch (DataUpdateException ex)
         {
             ViewDomain.ShowErrorMessage(
                 string.Format(Res.DbUpdateException_MessageBox_Text, FormatException(ex)),

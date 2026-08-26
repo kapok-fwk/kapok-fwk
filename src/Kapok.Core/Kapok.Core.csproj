@@ -24,7 +24,14 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="6.0.24" />
+    <!--
+      Was previously supplied transitively by Microsoft.EntityFrameworkCore.Relational (removed here,
+      WP1b of docs/plans/query-remoting-and-filter-model.md — BC-3). DataDomain.CreateDefaultServiceProvider
+      constructs a concrete ServiceCollection/calls BuildServiceProvider(), so this needs the full package,
+      not just Microsoft.Extensions.DependencyInjection.Abstractions. Version matches Kapok.View's existing
+      reference to the same package.
+    -->
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="7.0.0" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
     <PackageReference Include="NLog" Version="4.6.4" />
     <PackageReference Include="Nuqleon.Linq.Expressions.Bonsai.Serialization" Version="1.0.0-beta.24" />

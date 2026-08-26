@@ -52,7 +52,18 @@ public sealed class EFCoreDataDomainScope : DataDomainScope
             if (_dbContext == null) // when nothing was saved to the repositories, the DbContext will not be initialized
                 return;
 
-            _dbContext.SaveChanges();
+            try
+            {
+                _dbContext.SaveChanges();
+            }
+            catch (DbUpdateConcurrencyException ex)
+            {
+                throw new DataConcurrencyException(ex.Message, ex);
+            }
+            catch (DbUpdateException ex)
+            {
+                throw new DataUpdateException(ex.Message, ex);
+            }
 
             _dbContext.ChangeTracker.Clear(); // enforce to unbind from all entities
             _dbContext.Dispose();
@@ -75,9 +86,20 @@ public sealed class EFCoreDataDomainScope : DataDomainScope
             if (_dbContext == null) // when nothing was saved to the repositories, the DbContext will not be initialized
                 return;
 
-            // TODO: ends with a crash when using the SaveChangesAsync async method, so we call int synchronous
-            //await _dbContext.SaveChangesAsync(cancellationToken);
-            _dbContext.SaveChanges();
+            try
+            {
+                // TODO: ends with a crash when using the SaveChangesAsync async method, so we call int synchronous
+                //await _dbContext.SaveChangesAsync(cancellationToken);
+                _dbContext.SaveChanges();
+            }
+            catch (DbUpdateConcurrencyException ex)
+            {
+                throw new DataConcurrencyException(ex.Message, ex);
+            }
+            catch (DbUpdateException ex)
+            {
+                throw new DataUpdateException(ex.Message, ex);
+            }
 
             _dbContext.ChangeTracker.Clear(); // enforce to unbind from all entities
             task = _dbContext.DisposeAsync();
