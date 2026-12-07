@@ -245,6 +245,14 @@ public class FilterRuleCodecTest
     }
 
     [Fact]
+    public void UnknownEnumMemberIsRejectedAsCodecExceptionTest()
+    {
+        // e.g. a stored filter naming a member that has since been renamed; callers drop the filter on this
+        var json = JsonNode.Parse(@"{""Status"": {""_eq"": ""Archived""}}")!;
+        Assert.Throws<FilterRuleCodecException>(() => FilterRuleCodec.Read<Item>(json));
+    }
+
+    [Fact]
     public void UnknownOperatorIsRejectedTest()
     {
         var json = JsonNode.Parse(@"{""Number"": {""_equals"": 1}}")!;

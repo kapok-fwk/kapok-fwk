@@ -301,7 +301,8 @@ public static class FilterRuleCodec
         {
             return ReadScalar(element, targetType);
         }
-        catch (Exception ex) when (ex is FormatException or InvalidOperationException or OverflowException)
+        catch (Exception ex) when (ex is FormatException or InvalidOperationException or OverflowException
+                                       or ArgumentException or NotSupportedException)
         {
             throw new FilterRuleCodecException($"The value for '{opKey}' on '{propertyPath}' can not be read as '{targetType.FullName}'.", ex);
         }

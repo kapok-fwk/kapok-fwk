@@ -69,4 +69,40 @@ public class WildcardFilterEfCoreTest : EFUnitTestBase, IDisposable
         Assert.Contains(result, s => s.LastName == "Smith");
         Assert.Contains(result, s => s.LastName == "smithers");
     }
+
+    /// <summary>
+    /// DataSetView applies its own FilterSet with a plain Where() on the service's queryable, bypassing
+    /// EntityService's retargeting. The wildcard filter must translate to SQL there too.
+    /// </summary>
+    [Theory]
+    [InlineData("Sm*", 2)]
+    [InlineData("*ith", 1)]
+    [InlineData("*mit*", 2)]
+    [InlineData("S?ith", 1)]
+    [InlineData("!Sm*", 1)]
+    public void WildcardFilterAppliedOutsideTheEntityServiceTranslatesToSqlTest(string filterString, int expected)
+    {
+        using var scope = DataDomain.CreateScope();
+        var service = scope.GetEntityService<Student>();
+
+        // other tests share the database name, so start from a known set
+        foreach (var existing in service.AsQueryable().ToList())
+            service.Delete(existing);
+        scope.Save();
+
+        service.Create(new Student { LastName = "Smith", FirstMidName = "Alice", EnrollmentDate = DateTime.Today });
+        service.Create(new Student { LastName = "Jones", FirstMidName = "Bob", EnrollmentDate = DateTime.Today });
+        service.Create(new Student { LastName = "smithers", FirstMidName = "Carl", EnrollmentDate = DateTime.Today });
+        scope.Save();
+
+        var ownFilter = new FilterSet<Student>();
+        ownFilter.UserLayer.Properties.Add(new PropertyFilterStringFilter<Student>(nameof(Student.LastName))
+        {
+            FilterString = filterString
+        });
+
+        var result = service.AsQueryable().Where(ownFilter.FilterExpression!).ToList();
+
+        Assert.Equal(expected, result.Count);
+    }
 }
