@@ -1,4 +1,6 @@
 ﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Query;
 using System.ComponentModel.DataAnnotations.Schema;
 using System.Reflection;
 using Kapok.Entity;
@@ -45,13 +47,18 @@ public class DbContextBase : DbContext
     {
     }
 
-#if DEBUG
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {
+#if DEBUG
         optionsBuilder
             .EnableSensitiveDataLogging();
-    }
 #endif
+
+        // Needed to translate filter expressions to SQL (see FilterOperatorQueryPreprocessorFactory).
+        // A subclass overriding this method must call the base implementation.
+        if (optionsBuilder.Options.Extensions.OfType<RelationalOptionsExtension>().Any())
+            optionsBuilder.ReplaceService<IQueryTranslationPreprocessorFactory, FilterOperatorQueryPreprocessorFactory>();
+    }
     
     public const string SqliteProvider = "Microsoft.EntityFrameworkCore.Sqlite";
     public const string PostgreSqlProvider = "Npgsql.EntityFrameworkCore.PostgreSQL";

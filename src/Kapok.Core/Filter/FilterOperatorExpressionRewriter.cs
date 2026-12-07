@@ -17,13 +17,19 @@ namespace Kapok.BusinessLayer;
 /// EF-Core-specific shapes) keeps this rewriter provider-agnostic in both directions: it works for any
 /// target <see cref="IFilterOperatorProvider"/>, present or future.
 /// </summary>
-internal static class FilterOperatorExpressionRewriter
+public static class FilterOperatorExpressionRewriter
 {
     public static Expression<Func<T, bool>> Rewrite<T>(Expression<Func<T, bool>> expression, IFilterOperatorProvider targetProvider)
     {
         var visitor = new RewriteVisitor(targetProvider);
         return (Expression<Func<T, bool>>)visitor.Visit(expression);
     }
+
+    /// <summary>
+    /// Same as <see cref="Rewrite{T}"/> for a whole expression tree, e.g. a complete query.
+    /// </summary>
+    public static Expression Rewrite(Expression expression, IFilterOperatorProvider targetProvider) =>
+        new RewriteVisitor(targetProvider).Visit(expression);
 
     private sealed class RewriteVisitor : ExpressionVisitor
     {
@@ -36,6 +42,12 @@ internal static class FilterOperatorExpressionRewriter
 
         protected override Expression VisitMethodCall(MethodCallExpression node)
         {
+            // Only constant patterns and flags can be retargeted (that is all the filter compiler emits).
+            // Anything else is left alone, so a query provider rejects it instead of matching differently.
+            if (node.Method.DeclaringType != typeof(FilterOperatorMethods) ||
+                node.Arguments[1] is not ConstantExpression || node.Arguments[2] is not ConstantExpression)
+                return base.VisitMethodCall(node);
+
             if (node.Method == FilterOperatorMethods.LikeMethod)
                 return Rebuild(node, _target.Like);
             if (node.Method == FilterOperatorMethods.ContainsMethod)

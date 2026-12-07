@@ -38,7 +38,10 @@
   compile against `InMemoryFilterOperatorProvider` by default (the shape that runs correctly under
   LINQ-to-Objects); `EntityService<T>.AddFilterToQueryable` retargets the string-matching calls to
   `EfCoreFilterOperatorProvider` (now in `Kapok.Data.EntityFrameworkCore`) when the repository is
-  `EFCoreRepository<T>`, so SQL translation is unchanged for a normal 2-tier app. **Consumer action:**
+  `EFCoreRepository<T>`, and `DbContextBase` does the same for every query on a relational provider, so
+  filters applied elsewhere (e.g. by `DataSetView`) translate to SQL too. A `DbContext` subclass overriding
+  `OnConfiguring` must call the base method, and a `DbContext` not derived from `DbContextBase` can't
+  translate these filters. **Consumer action:**
   none for normal usage through `EntityService<T>`/`FilterSet<T>`. If you called
   `Kapok.BusinessLayer.FilterParsing.IExpressionHelper.GenerateLike`/`GenerateNotLike` directly — that
   interface is internal, so only code inside `Kapok.Core` itself could have — those methods are removed
